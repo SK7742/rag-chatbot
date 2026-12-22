@@ -1,0 +1,199 @@
+name: Enterprise CI/CD Pipeline
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      skip_quality_gate:
+        description: "Skip failing on Trivy CRITICAL/HIGH CVEs (learning only)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. BUILD & TEST
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Secret hygiene check
+        run: |
+          tracked=$(git ls-files .env 'logs/' || true)
+          if [ -n "$tracked" ]; then
+            echo "ERROR: Sensitive or log files are tracked in Git:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "OK: no .env or logs/ tracked"
+
+      - name: Set up Amazon Corretto 27
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'corretto'
+          java-version: '27'
+          cache: 'maven'
+
+      - name: Run tests & package JAR
+        run: mvn -B verify
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/*.xml
+          if-no-files-found: ignore
+
+      - name: Upload built JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+
+  # 2. SONAR (Static Analysis + Quality Gate)
+  sonar:
+    name: Sonar Analysis
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for Sonar)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Amazon Corretto 27
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'corretto'
+          java-version: '27'
+          cache: 'maven'
+
+      - name: Run SonarCloud scan & wait for Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization=${{ secrets.SONAR_ORG }} \
+            -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }} \
+            -Dsonar.qualitygate.wait=true
+
+  # 3. PRISMA / CONTAINER SECURITY SCAN (Trivy OSS + SARIF)
+  prisma-scan:
+    name: Container Security Scan
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build container image for scanning
+        run: docker build -t learning-app:${{ github.sha }} .
+
+      - name: Scan image with Trivy (table report)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: learning-app:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: ${{ inputs.skip_quality_gate == 'true' && '0' || '1' }}
+
+      - name: Export SARIF report
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: learning-app:${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Upload findings to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+
+  # 4. DEPLOY TO LOCALHOST (Self-hosted Windows Podman Runner)
+  deploy:
+    name: Deploy to localhost:8080
+    needs: [sonar, prisma-scan]
+    runs-on: [self-hosted, windows]
+    environment:
+      name: local
+      url: http://localhost:8080
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Podman image
+        shell: powershell
+        run: |
+          podman build -t "learning-app:$env:GITHUB_SHA" -t "learning-app:latest" .
+
+      - name: Deploy container (with Vault + Elastic CLM log mount)
+        shell: powershell
+        env:
+          VAULT_URI: ${{ secrets.VAULT_URI }}
+          VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
+        run: |
+          $logDir = "C:\workspace\intelliJ\learning\logs\docker"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+          podman rm -f learning-learning-app-1 2>$null | Out-Null
+          podman run -d `
+            --name learning-learning-app-1 `
+            --network learning_default `
+            -p 8080:8080 `
+            -e SPRING_PROFILES_ACTIVE=docker `
+            -e SPRING_CONFIG_IMPORT=vault:// `
+            -e "SPRING_CLOUD_VAULT_URI=$env:VAULT_URI" `
+            -e SPRING_CLOUD_VAULT_AUTHENTICATION=TOKEN `
+            -e "SPRING_CLOUD_VAULT_TOKEN=$env:VAULT_TOKEN" `
+            -e SPRING_CLOUD_VAULT_KV_ENABLED=true `
+            -e SPRING_CLOUD_VAULT_KV_BACKEND=kv `
+            -e SPRING_CLOUD_VAULT_KV_BACKEND_VERSION=2 `
+            -e SPRING_CLOUD_VAULT_KV_DEFAULT_CONTEXT=rag `
+            -e LOGGING_FILE_NAME=logs/docker/learning.log `
+            -e "LOGGING_STRUCTURED_ECS_SERVICE_VERSION=$env:GITHUB_RUN_NUMBER" `
+            -v "${logDir}:/app/logs/docker" `
+            "learning-app:$env:GITHUB_SHA"
+
+      - name: Smoke test localhost:8080
+        shell: powershell
+        run: |
+          $healthy = $false
+          for ($i = 1; $i -le 30; $i++) {
+            try {
+              $res = Invoke-RestMethod -Uri "http://localhost:8080/actuator/health" -TimeoutSec 3
+              if ($res.status -eq "UP") {
+                Write-Host "Health check UP!"
+                $healthy = $true
+                break
+              }
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
+          if (-not $healthy) {
+            podman logs --tail 40 learning-learning-app-1
+            throw "App failed health check!"
+          }
+
+          $api = Invoke-WebRequest -Uri "http://localhost:8080/api/home" -Headers @{ "API-Version" = "1.1" } -UseBasicParsing
+          if (-not $api.Headers["X-Request-Id"]) { throw "Missing X-Request-Id header!" }
+          if ($api.Content -notmatch "Hello from 1\.1!") { throw "Unexpected response: $($api.Content)" }
+          Write-Host "Smoke test passed! App live at http://localhost:8080 (build #$env:GITHUB_RUN_NUMBER)"
