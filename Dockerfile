@@ -14,7 +14,8 @@ RUN mvn clean package -DskipTests
 FROM docker.io/library/amazoncorretto:27-al2023-headless
 WORKDIR /app
 
-RUN dnf install -y shadow-utils \
+RUN dnf upgrade -y --releasever=latest expat \
+    && dnf install -y shadow-utils \
     && groupadd --system spring \
     && useradd --system --gid spring --shell /sbin/nologin --no-create-home spring \
     && dnf remove -y shadow-utils \
