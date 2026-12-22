@@ -5,7 +5,9 @@ FROM docker.io/jenkins/jenkins:lts
 USER root
 COPY --from=tools /usr/lib/jvm/java-27-amazon-corretto.x86_64 /opt/corretto-27
 COPY --from=tools /usr/share/maven /opt/maven
-RUN ln -s /opt/maven/bin/mvn /usr/local/bin/mvn
+RUN ln -s /opt/maven/bin/mvn /usr/local/bin/mvn \
+    && rm -f /opt/corretto-27/lib/security/cacerts \
+    && cp /opt/java/openjdk/lib/security/cacerts /opt/corretto-27/lib/security/cacerts
 
 # Keep Jenkins's own JAVA_HOME untouched; pipelines use APP_JAVA_HOME
 ENV APP_JAVA_HOME=/opt/corretto-27
