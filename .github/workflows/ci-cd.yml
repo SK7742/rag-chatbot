@@ -153,6 +153,9 @@ jobs:
           $logDir = "C:\workspace\intelliJ\learning\logs\docker"
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
+          podman network exists learning_default
+          if ($LASTEXITCODE -ne 0) { podman network create learning_default | Out-Null }
+
           podman rm -f learning-learning-app-1 2>$null | Out-Null
           podman run -d `
             --name learning-learning-app-1 `
