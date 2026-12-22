@@ -1,0 +1,33 @@
+filebeat.inputs:
+  - type: filestream
+    id: learning-local-logs
+    paths:
+      - /logs/local/*.log
+    fields:
+      log_source: local-ide
+    fields_under_root: true
+    parsers:
+      - ndjson:
+          overwrite_keys: true
+          add_error_key: true
+          target: ""
+
+  - type: filestream
+    id: learning-docker-logs
+    paths:
+      - /logs/docker/*.log
+    fields:
+      log_source: container
+    fields_under_root: true
+    parsers:
+      - ndjson:
+          overwrite_keys: true
+          add_error_key: true
+          target: ""
+
+setup.ilm.enabled: false
+setup.template.enabled: false
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "learning-logs-%{+yyyy.MM.dd}"

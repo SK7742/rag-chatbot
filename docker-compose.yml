@@ -1,0 +1,20 @@
+services:
+  learning-app:
+    build:
+        context: .
+        dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+        - SPRING_PROFILES_ACTIVE=docker
+        - SPRING_CONFIG_IMPORT=vault://
+        - SPRING_CLOUD_VAULT_URI=${VAULT_URI}
+        - SPRING_CLOUD_VAULT_AUTHENTICATION=TOKEN
+        - SPRING_CLOUD_VAULT_TOKEN=${VAULT_TOKEN}
+        - SPRING_CLOUD_VAULT_KV_ENABLED=true
+        - SPRING_CLOUD_VAULT_KV_BACKEND=kv
+        - SPRING_CLOUD_VAULT_KV_BACKEND_VERSION=2
+        - SPRING_CLOUD_VAULT_KV_DEFAULT_CONTEXT=rag
+        - LOGGING_FILE_NAME=logs/docker/learning.log
+    volumes:
+      - ./logs/docker:/app/logs/docker
