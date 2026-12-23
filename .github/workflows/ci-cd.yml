@@ -172,6 +172,8 @@ jobs:
             -e SPRING_CLOUD_VAULT_KV_DEFAULT_CONTEXT=rag `
             -e LOGGING_FILE_NAME=logs/docker/learning.log `
             -e "LOGGING_STRUCTURED_ECS_SERVICE_VERSION=$env:GITHUB_RUN_NUMBER" `
+            -e OTEL_TRACES_ENDPOINT=http://jaeger:4318/v1/traces `
+            -e OTEL_METRICS_ENDPOINT=http://jaeger:4318/v1/metrics `
             -v "${logDir}:/app/logs/docker" `
             "learning-app:$env:GITHUB_SHA"
 

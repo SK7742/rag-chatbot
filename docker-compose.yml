@@ -16,5 +16,7 @@ services:
         - SPRING_CLOUD_VAULT_KV_BACKEND_VERSION=2
         - SPRING_CLOUD_VAULT_KV_DEFAULT_CONTEXT=rag
         - LOGGING_FILE_NAME=logs/docker/learning.log
+        - OTEL_TRACES_ENDPOINT=http://jaeger:4318/v1/traces
+        - OTEL_METRICS_ENDPOINT=http://jaeger:4318/v1/metrics
     volumes:
       - ./logs/docker:/app/logs/docker
